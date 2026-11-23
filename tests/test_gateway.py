@@ -178,6 +178,78 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.sandbox.calls, [])
 
 
+class MultipleDesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.first, self.second = FakeSandbox(), FakeSandbox()
+        self.gateway = Gateway([self.first, self.second])
+
+    def call(self, name, arguments=None):
+        return self.gateway.handle(request("tools/call", {"name": name, "arguments": arguments or {}}))
+
+    def refs(self, desktop):
+        response = self.call("desktop_snapshot", {"desktop": desktop})
+        self.assertFalse(response["result"]["isError"])
+        tree = response["result"]["structuredContent"]["data"]["tree"]
+        return [child["ref_id"] for child in tree["children"]]
+
+    def test_only_snapshot_and_status_name_a_desktop(self):
+        tools = {tool["name"]: tool["inputSchema"]
+                 for tool in self.gateway.handle(request("tools/list"))["result"]["tools"]}
+        for name in ("desktop_snapshot", "desktop_status"):
+            self.assertEqual(tools[name]["properties"]["desktop"],
+                             {"type": "integer", "minimum": 1, "maximum": 2})
+            self.assertEqual(tools[name]["required"], ["desktop"])
+        for name in ("desktop_click", "desktop_type"):
+            self.assertNotIn("desktop", tools[name]["properties"])
+        instructions = self.gateway.handle(request("initialize", {
+            "protocolVersion": SUPPORTED_PROTOCOLS[0]}))["result"]["instructions"]
+        self.assertIn("2 separate desktops", instructions)
+
+    def test_missing_or_invalid_desktop_never_reaches_a_backend(self):
+        for arguments in ({}, {"desktop": 0}, {"desktop": 3}, {"desktop": True},
+                          {"desktop": "1"}, {"desktop": 1.0}, {"desktop": None}):
+            for name in ("desktop_snapshot", "desktop_status"):
+                self.assertIn("error", self.call(name, arguments))
+        self.assertEqual(self.first.calls + self.second.calls, [])
+
+    def test_each_tool_reaches_only_its_own_desktop(self):
+        second = self.refs(2)
+        self.assertEqual(second, ["@sd2n1:e1", "@sd2n1:e2"])
+        self.assertEqual(self.first.calls, [])
+        first = self.refs(1)
+        self.assertEqual(first, ["@sd1n1:e1", "@sd1n1:e2"])
+        self.second.response = {"ok": True, "command": "click", "data": {}}
+        self.assertFalse(self.call("desktop_click", {"ref": second[1]})["result"]["isError"])
+        self.assertEqual(self.second.calls[-1], ["click", "--", "@s123:e2"])
+        self.assertEqual(len(self.first.calls), 1)
+
+    def test_one_agents_actions_and_failures_keep_the_others_refs(self):
+        first, second = self.refs(1), self.refs(2)
+        # A new snapshot, an action, and a backend failure on desktop 2.
+        self.refs(2)
+        self.assertTrue(self.call("desktop_click", {"ref": second[0]})["result"]["isError"])
+        self.second.response = RuntimeError(SECRET)
+        self.assertTrue(self.call("desktop_snapshot", {"desktop": 2})["result"]["isError"])
+        self.first.response = {"ok": True, "command": "status", "data": {}}
+        status = self.call("desktop_status", {"desktop": 1})["result"]["structuredContent"]["data"]
+        self.assertEqual((status["has_snapshot"], status["desktops"]), (True, 2))
+        self.first.response = {"ok": True, "command": "type", "data": {}}
+        self.assertFalse(self.call("desktop_type", {"ref": first[0], "text": "note"})["result"]["isError"])
+        self.assertEqual(self.first.calls[-1], ["type", "--", "@s123:e1", "note"])
+        # Desktop 1's own action spends its refs.
+        self.assertTrue(self.call("desktop_click", {"ref": first[1]})["result"]["isError"])
+
+    def test_single_desktop_surface_is_unchanged_and_count_is_bounded(self):
+        single = Gateway([FakeSandbox()])
+        self.assertIn("error", single.handle(request("tools/call", {
+            "name": "desktop_snapshot", "arguments": {"desktop": 1}})))
+        tools = single.handle(request("tools/list"))["result"]["tools"]
+        self.assertTrue(all("desktop" not in tool["inputSchema"]["properties"] for tool in tools))
+        for sandboxes in ([], [FakeSandbox() for _ in range(9)]):
+            with self.assertRaises(ValueError):
+                Gateway(sandboxes)
+
+
 class StdioTests(unittest.TestCase):
     def setUp(self):
         self.sandbox = FakeSandbox()

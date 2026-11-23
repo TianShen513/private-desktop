@@ -20,6 +20,9 @@ from .process import capture, ProcessError
 IMAGE = "private-desktop:0.1.0"
 APP = "privacy-demo"
 LABEL = "io.github.private-desktop.owner"
+# One desktop per agent. Each is a separate container with the same limits.
+MAX_AGENTS = 8
+MEMORY_BYTES = 1024**3
 TMPFS = {
     "/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777",
     "/run": "rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=1000,mode=700",
@@ -95,10 +98,14 @@ def build_context() -> bytes:
 class Sandbox:
     app = APP
 
-    def __init__(self, directory: Path | None = None):
+    def __init__(self, directory: Path | None = None, index: int = 1):
+        if type(index) is not int or not 1 <= index <= MAX_AGENTS:
+            raise SandboxError("invalid_agent_count")
         self.directory = directory if directory is not None else state_directory()
         self.owner = owner_id(self.directory)
-        self.name = "private-desktop-" + self.owner[:12]
+        self.index = index
+        # The first desktop keeps the original name; others add their number.
+        self.name = "private-desktop-" + self.owner[:12] + ("" if index == 1 else f"-{index}")
         self.docker = shutil.which("docker")
 
     def docker_capture(self, args: list[str], *, timeout: float = 20) -> bytes:
@@ -138,6 +145,22 @@ class Sandbox:
         # Rootless Linux engines may lack delegated cgroup controllers; never run unlimited.
         if fields[1:] != [b"true"] * 3:
             raise SandboxError("resource_limits_unavailable")
+
+    def check_capacity(self, count: int) -> None:
+        """Refuse a set of desktops whose memory limits exceed what the engine has."""
+        try:
+            total = int(self.docker_capture(["info", "--format", "{{.MemTotal}}"], timeout=15))
+        except ValueError:
+            raise SandboxError("process_failed") from None
+        if total < count * MEMORY_BYTES:
+            raise SandboxError("insufficient_engine_memory")
+
+    def owned_names(self) -> set[str]:
+        """Names of every container, running or not, that carries this launcher's label."""
+        output = self.docker_capture([
+            "ps", "--all", "--filter", f"label={LABEL}={self.owner}", "--format", "{{.Names}}",
+        ])
+        return set(output.decode("utf-8", "replace").split())
 
     def inspect(self) -> dict:
         try:
@@ -192,7 +215,7 @@ class Sandbox:
             "run", "--detach", "--name", self.name, "--label", f"{LABEL}={self.owner}",
             "--pull", "never", "--network", "none", "--read-only", "--user", "1000:1000",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-            "--pids-limit", "256", "--memory", "1g", "--cpus", "2", "--shm-size", "64m",
+            "--pids-limit", "256", "--memory", str(MEMORY_BYTES), "--cpus", "2", "--shm-size", "64m",
             # Linux daemons can default to shareable IPC; request private explicitly.
             "--ipc", "private",
             "--log-driver", "none", "--restart", "no",
@@ -248,6 +271,20 @@ class Sandbox:
             raise SandboxError("unowned_container")
         self.docker_capture(["rm", "--force", self.name])
         return {"running": False, "desktop_state_removed": True}
+
+    def stop_all(self) -> dict:
+        """Remove every desktop this launcher owns, however many were started."""
+        self.check_engine()
+        names = self.owned_names()
+        removed = 0
+        for index in range(1, MAX_AGENTS + 1):
+            sandbox = self if index == self.index else Sandbox(self.directory, index)
+            if sandbox.name in names:
+                sandbox.stop()
+                removed += 1
+        if not removed:
+            return {"running": False}
+        return {"running": False, "desktop_state_removed": True, "desktops_removed": removed}
 
     def run(self, command: list[str]) -> dict:
         self.check_engine()

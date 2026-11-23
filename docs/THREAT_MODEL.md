@@ -43,6 +43,12 @@ The image build downloads packages and release artifacts. Build-time networking 
 
 The initial image contains a synthetic GTK demo. Importing real data, adding apps, enabling network access, or mounting folders would change this threat model and require new enforcement and tests. There is no supported network-enable flag in version 0.1.
 
+## Several agents
+
+`--agents N` starts N containers with identical controls, one desktop for each agent, behind one gateway. The containers have no network, volumes, or shared IPC, so desktop apps in one cannot reach another; they still share the engine's kernel. Refs carry their desktop and are held in separate scopes, so one agent's activity does not invalidate or redirect another's actions.
+
+All agents on one MCP connection are a single untrusted model to the gateway. It cannot authenticate which agent sent a call, so an agent can name another desktop number. This separates cooperating agents and limits accidental interference; it is not a boundary between mutually hostile agents. Agents under one orchestrator can also exchange information directly, outside the gateway.
+
 ## Local storage and logging
 
 Raw snapshot data remains in guest temporary storage; the map from issued references to backend references remains in gateway memory. No map from tokens to values exists. Stopping the managed container discards its temporary desktop state. The launcher's ownership identifier is persistent local metadata, not a token vault or desktop transcript.

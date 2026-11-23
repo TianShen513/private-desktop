@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from . import __version__
-from .sandbox import Sandbox, SandboxError
+from .sandbox import MAX_AGENTS, Sandbox, SandboxError
 
 MESSAGES = {
     "docker_not_installed": "Install Docker (Docker Desktop on macOS/Windows, Docker Engine on Linux) and start it, then retry.",
@@ -34,6 +34,9 @@ MESSAGES = {
     "unsafe_owner_file": "The local launcher ownership file is invalid. Review ~/.private-desktop/owner.",
     "image_build_failed": "The image build failed. Check the build output and your network connection.",
     "invalid_backend_output": "The desktop returned an invalid response.",
+    "invalid_agent_count": f"Use --agents with a number from 1 to {MAX_AGENTS}.",
+    "insufficient_engine_memory": ("Docker does not have 1 GB of memory for each desktop. Use fewer "
+                                   "--agents, or give Docker more memory."),
 }
 
 
@@ -41,10 +44,12 @@ def write_json(value: dict) -> None:
     print(json.dumps(value, ensure_ascii=True, separators=(",", ":")))
 
 
-def client_config() -> dict:
+def client_config(agents: int = 1) -> dict:
     invocation = Path(sys.argv[0])
     arguments = ([str(invocation.resolve()), "mcp"] if invocation.suffix == ".pyz"
                  else ["-m", "private_desktop", "mcp"])
+    if agents > 1:
+        arguments += ["--agents", str(agents)]
     return {"mcpServers": {"private-desktop": {"command": sys.executable, "args": arguments}}}
 
 
@@ -56,15 +61,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=[
         "doctor", "build", "start", "status", "stop", "mcp", "demo", "client-config",
     ])
+    parser.add_argument(
+        "--agents", type=int, default=1, metavar="N",
+        help=f"number of agents, each with its own isolated desktop (1 to {MAX_AGENTS}; default 1)",
+    )
     args = parser.parse_args(argv)
+    if not 1 <= args.agents <= MAX_AGENTS:
+        parser.error(MESSAGES["invalid_agent_count"])
     if args.command == "client-config":
-        write_json(client_config())
+        write_json(client_config(args.agents))
         return 0
     try:
         sandbox = Sandbox()
+        # Desktop 1 is the original single desktop; each further agent gets its own container.
+        sandboxes = [sandbox] + [Sandbox(sandbox.directory, index) for index in range(2, args.agents + 1)]
         if args.command == "mcp":
             from .gateway import Gateway
-            Gateway(sandbox).serve()
+            Gateway(sandboxes).serve()
         elif args.command == "build":
             sandbox.build()
             write_json({"ok": True, "image_built": True})
@@ -72,8 +85,15 @@ def main(argv: list[str] | None = None) -> int:
             sandbox.check_engine()
             write_json({"ok": True, "python": ".".join(map(str, sys.version_info[:3])),
                         "docker": "local-linux", "version": __version__})
-        elif args.command in ("start", "stop", "status"):
-            write_json({"ok": True, **getattr(sandbox, args.command)()})
+        elif args.command == "stop":
+            # Always removes every owned desktop, so none is left behind by a smaller --agents.
+            write_json({"ok": True, **sandbox.stop_all()})
+        elif args.command in ("start", "status"):
+            if args.command == "start" and args.agents > 1:
+                sandbox.check_engine()
+                sandbox.check_capacity(args.agents)
+            results = [getattr(item, args.command)() for item in sandboxes]
+            write_json({"ok": True, **results[0], **({"desktops": args.agents} if args.agents > 1 else {})})
         elif args.command == "demo":
             from .gateway import Gateway
             gateway = Gateway(sandbox)

@@ -117,7 +117,11 @@ def placeholder() -> str:
 class SnapshotProjector:
     """Allow known structure, replace private values, and omit other metadata."""
 
-    def __init__(self, safe_labels: Iterable[str] = DEFAULT_SAFE_LABELS):
+    def __init__(self, safe_labels: Iterable[str] = DEFAULT_SAFE_LABELS, prefix: str = ""):
+        # The prefix names one desktop, so refs issued for different desktops never collide.
+        if type(prefix) is not str or not re.fullmatch(r"[A-Za-z0-9]{0,16}", prefix, re.ASCII):
+            raise ValueError("Invalid snapshot prefix")
+        self._prefix = prefix
         if isinstance(safe_labels, (str, bytes)):
             raise ValueError("Invalid safe label allowlist")
         labels = tuple(safe_labels)
@@ -146,7 +150,7 @@ class SnapshotProjector:
         # Backend ids are validated but never forwarded: a counter and the order of
         # appearance carry nothing the projected tree does not already show.
         self._snapshots += 1
-        issued_id = "s" + str(self._snapshots)
+        issued_id = "s" + self._prefix + str(self._snapshots)
         issued: dict[str, str] = {}
         node_count = [0]
         tree = self._node(data.get("tree"), snapshot_id, issued_id, issued, node_count)

@@ -98,6 +98,19 @@ The server provides only:
 | `desktop_click` | `{"ref": "..."}` | Clicks a reference issued by the latest gateway snapshot. |
 | `desktop_type` | `{"ref": "...", "text": "..."}` | Types literal text into an issued reference. |
 
+### Several agents
+
+By default there is one agent and one desktop. To run several agents started by one main agent, give each its own desktop:
+
+```sh
+private-desktop start --agents 3
+private-desktop client-config --agents 3
+```
+
+This starts one container per agent, numbered 1 to 3, behind a single MCP server. `desktop_snapshot` and `desktop_status` then require a `desktop` number; `desktop_click` and `desktop_type` are routed by the ref, which works only on the desktop that issued it. One agent's snapshots, actions, and failures leave the other agents' refs valid. The main agent assigns each agent its number.
+
+The containers share nothing: no network, volumes, or IPC. Each may use up to 1 GB of memory and 2 CPUs, and `start` refuses a count that Docker's memory cannot cover. The limit is 8. `private-desktop stop` always removes every desktop. The gateway cannot tell agents on one connection apart, so the numbering separates cooperating agents; it does not stop an agent from deliberately naming another agent's desktop.
+
 Keep action confirmations enabled in the client. Do not give the same cloud agent direct Docker, host shell, raw agent-desktop, or filesystem tools: those would bypass this gateway. See [client setup](docs/CLIENTS.md).
 
 ## Privacy boundary

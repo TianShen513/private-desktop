@@ -49,10 +49,49 @@ def run(image: str) -> None:
         try:
             assert sandbox.start()["running"] is True
             exercise(sandbox, directory, root)
+            isolation(sandbox, sandbox_module.Sandbox(directory, 2))
         finally:
-            sandbox.stop()
-        assert not docker("ps", "--all", "--filter", f"name=^/{sandbox.name}$", "--format", "{{.ID}}").strip()
-    print("PASS: production lifecycle, real GUI actions, offline isolation, gateway and zipapp MCP redaction")
+            sandbox.stop_all()
+        owned = f"label={sandbox_module.LABEL}={sandbox.owner}"
+        assert not docker("ps", "--all", "--filter", owned, "--format", "{{.ID}}").strip()
+    print("PASS: production lifecycle, real GUI actions, offline isolation, gateway and zipapp MCP "
+          "redaction, and two agents on separate desktops")
+
+
+def isolation(first, second) -> None:
+    """Two agents behind one gateway act on separate real desktops."""
+    from private_desktop.gateway import Gateway
+
+    assert second.name != first.name and second.owner == first.owner
+    assert second.start()["running"] is True
+    gateway = Gateway([first, second], safe_labels=("Demo note", "Save note"))
+
+    def call(tool, arguments):
+        response = gateway.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": tool, "arguments": arguments}})
+        assert response is not None and "result" in response, "Gateway RPC failed"
+        assert not response["result"]["isError"], "Gateway action failed"
+        return response["result"]["structuredContent"]
+
+    def entry(desktop):
+        tree = call("desktop_snapshot", {"desktop": desktop})["data"]["tree"]
+        ref = next(n for n in nodes(tree) if n.get("name") == "Demo note")["ref_id"]
+        assert ref.startswith(f"@sd{desktop}n"), "Ref does not name its desktop"
+        return ref
+
+    def raw(sandbox):
+        return json.dumps(sandbox.run(["snapshot", "--app", APP, "--compact"]))
+
+    first_ref, second_ref = entry(1), entry(2)
+    call("desktop_type", {"ref": second_ref, "text": "second agent only"})
+    assert "second agent only" in raw(second), "Desktop 2 did not receive its agent's text"
+    assert "second agent only" not in raw(first), "Desktop 1 saw another agent's text"
+    # Desktop 2's snapshot and action left desktop 1's ref usable.
+    call("desktop_type", {"ref": first_ref, "text": "first agent only"})
+    assert "first agent only" in raw(first), "Desktop 1 did not receive its agent's text"
+    assert "first agent only" not in raw(second), "Desktop 2 saw another agent's text"
+    first.verify()
+    second.verify()
 
 
 def exercise(sandbox, directory: Path, root: Path) -> None:
