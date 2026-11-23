@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from private_desktop import sandbox as sandbox_module
-from private_desktop.sandbox import ASSETS, APP, LABEL, TMPFS, Sandbox, SandboxError, owner_id
+from private_desktop.sandbox import (
+    ASSETS, APP, LABEL, MAX_AGENTS, TMPFS, Sandbox, SandboxError, owner_id,
+)
 
 LOCAL_ENGINE = {"DOCKER_HOST": "npipe:////./pipe/docker_engine", "DOCKER_CONTEXT": ""}
 
@@ -87,6 +89,45 @@ class SandboxTests(unittest.TestCase):
             with self.assertRaises(SandboxError):
                 self.sandbox.stop()
             call.assert_not_called()
+
+    def test_each_agent_gets_its_own_container_name_under_one_owner(self):
+        directory = Path(self.temporary.name)
+        names = [Sandbox(directory, index).name for index in range(1, MAX_AGENTS + 1)]
+        self.assertEqual(names[0], self.sandbox.name)
+        self.assertEqual(len(set(names)), MAX_AGENTS)
+        self.assertEqual(names[1], self.sandbox.name + "-2")
+        self.assertEqual(Sandbox(directory, 2).owner, self.sandbox.owner)
+        for index in (0, MAX_AGENTS + 1, True, "2", None):
+            with self.subTest(index=index), self.assertRaises(SandboxError):
+                Sandbox(directory, index)
+
+    def test_stop_all_removes_only_owned_desktops_that_exist(self):
+        listed = (self.sandbox.name + "-3\n" + self.sandbox.name + "\nsomeone-elses\n").encode()
+        removed = []
+
+        def fake(sandbox, args, **_kwargs):
+            if args[0] == "ps":
+                self.assertIn(f"label={LABEL}={self.sandbox.owner}", args)
+                return listed
+            if args[0] == "inspect":
+                return json.dumps([safe_inspection(sandbox.owner)]).encode()
+            removed.append(args)
+            return b""
+
+        with patch.object(Sandbox, "check_engine"), patch.object(Sandbox, "docker_capture", fake):
+            result = self.sandbox.stop_all()
+            self.assertEqual(result, {"running": False, "desktop_state_removed": True, "desktops_removed": 2})
+            self.assertEqual(removed, [["rm", "--force", self.sandbox.name],
+                                       ["rm", "--force", self.sandbox.name + "-3"]])
+            listed = b""
+            self.assertEqual(self.sandbox.stop_all(), {"running": False})
+
+    def test_engine_memory_must_cover_every_desktop(self):
+        with patch.object(self.sandbox, "docker_capture", return_value=b"4294967296\n"):
+            self.sandbox.check_capacity(4)
+            with self.assertRaises(SandboxError) as error:
+                self.sandbox.check_capacity(5)
+        self.assertEqual(str(error.exception), "insufficient_engine_memory")
 
     def test_launch_has_no_mount_or_network_options(self):
         args = self.sandbox.start_arguments()

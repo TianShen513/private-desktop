@@ -8,6 +8,8 @@ Run `private-desktop doctor`, `private-desktop build`, and `private-desktop star
 
 `private-desktop status` reports the launcher's sandbox. `private-desktop stop` removes that sandbox and its temporary desktop state. An MCP connection does not implicitly build or start a container.
 
+For several agents started by one main agent, add `--agents N` to both `start` and `client-config` (default 1, at most 8). Each agent gets its own desktop; the main agent gives every agent a desktop number to pass to `desktop_snapshot` and `desktop_status`.
+
 ## Generate the configuration
 
 Run:

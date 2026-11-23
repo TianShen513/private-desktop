@@ -97,7 +97,8 @@ class ProjectionTests(unittest.TestCase):
         ]}, snapshot_id="sLEAKED0SECRET0BYTES")
         result, refs = projector.project(raw, "app")
         encoded = json.dumps(result)
-        for value in ("LEAKED", "90210", "e7"):
+        # Match whole ref suffixes: bare digits can occur by chance in a random placeholder.
+        for value in ("LEAKED", ":e90210", ":e7\""):
             self.assertNotIn(value, encoded)
         self.assertEqual(result["snapshot_id"], "s1")
         self.assertEqual([child.get("ref_id") for child in result["tree"]["children"]],
