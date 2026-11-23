@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # All writable paths must be disposable tmpfs mounts supplied by the host launcher.
+# Exit codes 21-24 tell the launcher which stage failed; sandbox.py maps them to
+# stable diagnostics, because container logging is disabled.
 set -euo pipefail
 umask 077
 unset AT_SPI_BUS_ADDRESS NO_AT_BRIDGE GTK_A11Y WAYLAND_DISPLAY
@@ -31,7 +33,7 @@ for _ in {1..100}; do
   sleep 0.1
 done
 [ -S "$XDG_RUNTIME_DIR/bus" ] && xdpyinfo >/dev/null 2>&1 || {
-  echo 'Private desktop display or session bus failed to start' >&2; exit 1;
+  echo 'Private desktop display or session bus failed to start' >&2; exit 21;
 }
 dbus-update-activation-environment DISPLAY XDG_RUNTIME_DIR XDG_CONFIG_HOME \
   XDG_CACHE_HOME XDG_DATA_HOME GSETTINGS_BACKEND XDG_CURRENT_DESKTOP GDK_BACKEND
@@ -44,7 +46,7 @@ for _ in {1..100}; do
   sleep 0.1
 done
 xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' || {
-  echo 'Private desktop window manager failed to start' >&2; exit 1;
+  echo 'Private desktop window manager failed to start' >&2; exit 22;
 }
 
 /opt/private-desktop/privacy-demo /opt/private-desktop/demo.py > "$XDG_RUNTIME_DIR/demo.log" 2>&1 &
@@ -64,11 +66,11 @@ rm -f "$AGENT_DESKTOP_HOME/startup.json"
 [ "$ready" -eq 1 ] || {
   echo 'Demo accessibility tree did not become available' >&2
   cat "$XDG_RUNTIME_DIR/demo.log" >&2
-  exit 1
+  exit 23
 }
 touch "$AGENT_DESKTOP_HOME/ready"
 echo 'Private desktop ready (app: privacy-demo; networking must be disabled by launcher)'
 
 # Exit when any critical child stops. Tini reaps D-Bus-activated grandchildren.
 wait -n "${children[@]}"
-exit 1
+exit 24

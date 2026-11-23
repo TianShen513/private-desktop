@@ -23,6 +23,13 @@ LABEL = "io.github.private-desktop.owner"
 # One desktop per agent. Each is a separate container with the same limits.
 MAX_AGENTS = 8
 MEMORY_BYTES = 1024**3
+# Exit codes set by entrypoint.sh, mapped to stable diagnostics.
+STARTUP_EXITS = {
+    21: "desktop_display_failed",
+    22: "desktop_window_manager_failed",
+    23: "desktop_accessibility_failed",
+    24: "desktop_process_exited",
+}
 TMPFS = {
     "/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777",
     "/run": "rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=1000,mode=700",
@@ -171,6 +178,20 @@ class Sandbox:
             raise SandboxError("invalid_sandbox")
         return items[0]
 
+    def startup_failure(self, item: dict) -> str | None:
+        """Why this launcher's container stopped, or None while it is running.
+
+        A desktop that exits while starting is a different fault from a container
+        with unsafe settings, and is reported from its exit status alone.
+        """
+        state = item.get("State") or {}
+        labels = (item.get("Config") or {}).get("Labels") or {}
+        if state.get("Running") is True or labels.get(LABEL) != self.owner:
+            return None
+        if state.get("OOMKilled") is True:
+            return "desktop_out_of_memory"
+        return STARTUP_EXITS.get(state.get("ExitCode"), "desktop_exited_during_startup")
+
     def verify(self, item: dict | None = None) -> dict:
         item = self.inspect() if item is None else item
         config = item.get("Config") or {}
@@ -244,7 +265,11 @@ class Sandbox:
             raise SandboxError("start_failed_build_image_first") from None
         try:
             for _ in range(30):
-                self.verify()
+                item = self.inspect()
+                failure = self.startup_failure(item)
+                if failure:
+                    raise SandboxError(failure)
+                self.verify(item)
                 try:
                     self.docker_capture(["exec", self.name, "test", "-f", "/run/private-desktop/ready"])
                     return self.status()

@@ -129,6 +129,31 @@ class SandboxTests(unittest.TestCase):
                 self.sandbox.check_capacity(5)
         self.assertEqual(str(error.exception), "insufficient_engine_memory")
 
+    def test_startup_exit_is_reported_by_stage_not_as_unsafe_settings(self):
+        def stopped(code, oom=False, owner=None):
+            item = safe_inspection(owner or self.sandbox.owner)
+            item["State"] = {"Running": False, "ExitCode": code, "OOMKilled": oom}
+            return item
+
+        self.assertIsNone(self.sandbox.startup_failure(safe_inspection(self.sandbox.owner)))
+        self.assertIsNone(self.sandbox.startup_failure(stopped(21, owner="different-owner")))
+        for code, expected in ((21, "desktop_display_failed"), (22, "desktop_window_manager_failed"),
+                               (23, "desktop_accessibility_failed"), (24, "desktop_process_exited"),
+                               (1, "desktop_exited_during_startup"), (None, "desktop_exited_during_startup")):
+            self.assertEqual(self.sandbox.startup_failure(stopped(code)), expected)
+        self.assertEqual(self.sandbox.startup_failure(stopped(137, oom=True)), "desktop_out_of_memory")
+
+        calls = []
+        with patch.object(self.sandbox, "check_engine"), \
+                patch.object(self.sandbox, "inspect", side_effect=[SandboxError("sandbox_not_running"),
+                                                                    stopped(21), stopped(21)]), \
+                patch.object(self.sandbox, "docker_capture", side_effect=lambda args, **_: calls.append(args[0]) or b""):
+            with self.assertRaises(SandboxError) as error:
+                self.sandbox.start()
+        self.assertEqual(str(error.exception), "desktop_display_failed")
+        # The failed container is still removed.
+        self.assertEqual(calls, ["run", "rm"])
+
     def test_launch_has_no_mount_or_network_options(self):
         args = self.sandbox.start_arguments()
         self.assertNotIn("--volume", args)
