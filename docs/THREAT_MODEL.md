@@ -14,9 +14,9 @@ On a Linux host with Docker Engine there is no VM layer. The container shares th
 
 ## Data leaving the gateway
 
-The gateway constructs an allowlisted projection of an observation. It does not recursively return arbitrary upstream JSON. Approved structural information and a small exact list of safe UI labels remain readable. Unapproved text becomes a random, session-local token. Private values are hidden even when numeric rather than strings. The raw observation and token mappings stay local.
+The gateway constructs an allowlisted projection of an observation. It does not recursively return arbitrary upstream JSON. Approved structural information and a small exact list of safe UI labels remain readable. Unapproved text becomes a random token. Private values are hidden even when numeric rather than strings. The raw observation stays local. Snapshot ids and element references are issued by the gateway; the backend's identifiers are validated, mapped locally, and never forwarded.
 
-Tokens are pseudonyms. They can reveal that two observed values are the same within a session. UI shape, roles, allowed labels, reference counts, actions, and timing also reveal information. This release does not claim anonymity, differential privacy, encrypted inference, or resistance to all inferences from context.
+Tokens are regenerated for every field on every snapshot and are not derived from the hidden value. They do not reveal that two values are equal, or that a value changed between snapshots, so a model cannot type a guess and compare tokens to confirm it. The cost is that an agent cannot use tokens to detect a change. UI shape, roles, allowed labels, reference counts, actions, and timing also reveal information. This release does not claim anonymity, differential privacy, encrypted inference, or resistance to all inferences from context.
 
 There is no automatic restoration of secrets. The gateway refuses token-shaped input in typing commands. A future restoration feature would need local authorization bound to the secret, action, app, target, and intended destination. Blindly restoring a token into model-selected content would enable exfiltration without revealing plaintext to the model first.
 
@@ -45,7 +45,7 @@ The initial image contains a synthetic GTK demo. Importing real data, adding app
 
 ## Local storage and logging
 
-Raw snapshot data remains in guest temporary storage; token mappings remain in gateway memory. Stopping the managed container discards its temporary desktop state. The launcher's ownership identifier is persistent local metadata, not a token vault or desktop transcript.
+Raw snapshot data remains in guest temporary storage; the map from issued references to backend references remains in gateway memory. No map from tokens to values exists. Stopping the managed container discards its temporary desktop state. The launcher's ownership identifier is persistent local metadata, not a token vault or desktop transcript.
 
 This does not defend against host administrators, malware on the host, memory inspection, swap, crash dumps, operating-system backups, or an AI client retaining filtered transcripts. The project does not provide an encryption-at-rest system for the host. Transport to a cloud provider is managed by the AI client.
 

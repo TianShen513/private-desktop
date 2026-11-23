@@ -85,7 +85,7 @@ class GatewayTests(unittest.TestCase):
 
     def test_foreign_refs_and_wrong_types_do_not_reach_backend(self):
         self.snapshot()
-        for ref in ("@s999:e1", "@e1", "@s123:e999", True, {}, None, "@s123:e1\n"):
+        for ref in ("@s999:e1", "@e1", "@s1:e999", "@s123:e1", True, {}, None, "@s1:e1\n"):
             response = self.call("desktop_click", {"ref": ref})
             self.assertTrue(response["result"]["isError"])
         self.assertEqual(len(self.sandbox.calls), 1)
@@ -96,30 +96,40 @@ class GatewayTests(unittest.TestCase):
             "post_state": {"value": SECRET}, "surfaces": [{"title": SECRET}],
             "disposition": {"delivery": "delivered_unverified", "retry": SECRET},
         }}
-        response = self.call("desktop_type", {"ref": "@s123:e1", "text": "--headed"})
+        response = self.call("desktop_type", {"ref": "@s1:e1", "text": "--headed"})
         self.assertFalse(response["result"]["isError"])
         self.assertEqual(self.sandbox.calls[-1], ["type", "--", "@s123:e1", "--headed"])
         self.assertNotIn(SECRET, json.dumps(response))
         self.assertEqual(response["result"]["structuredContent"]["data"]["disposition"]["retry"], "unsafe")
-        self.assertTrue(self.call("desktop_click", {"ref": "@s123:e2"})["result"]["isError"])
+        self.assertTrue(self.call("desktop_click", {"ref": "@s1:e2"})["result"]["isError"])
         self.assertEqual(len(self.sandbox.calls), 2)
 
     def test_token_typing_and_bad_text_are_blocked_without_restoration(self):
         response = self.snapshot()
         token = response["result"]["structuredContent"]["data"]["tree"]["name"]
         for text in (token, "prefix [PRIVATE_123]", "<EMAIL_1>", "{redacted:1}"):
-            self.assertTrue(self.call("desktop_type", {"ref": "@s123:e1", "text": text})["result"]["isError"])
+            self.assertTrue(self.call("desktop_type", {"ref": "@s1:e1", "text": text})["result"]["isError"])
         for text in (False, 123, [], {}, "x" * 4097, "nul\x00text", "\ud800"):
-            self.assertIn("error", self.call("desktop_type", {"ref": "@s123:e1", "text": text}))
+            self.assertIn("error", self.call("desktop_type", {"ref": "@s1:e1", "text": text}))
         self.assertEqual(len(self.sandbox.calls), 1)
 
     def test_new_snapshot_replaces_old_ref_scope(self):
         self.snapshot()
         self.sandbox.response = backend_snapshot("s456")
         self.snapshot()
-        self.assertTrue(self.call("desktop_click", {"ref": "@s123:e1"})["result"]["isError"])
+        for stale in ("@s1:e1", "@s456:e2"):
+            self.assertTrue(self.call("desktop_click", {"ref": stale})["result"]["isError"])
         self.sandbox.response = {"ok": True, "command": "click", "data": {}}
-        self.assertFalse(self.call("desktop_click", {"ref": "@s456:e2"})["result"]["isError"])
+        self.assertFalse(self.call("desktop_click", {"ref": "@s2:e2"})["result"]["isError"])
+        self.assertEqual(self.sandbox.calls[-1], ["click", "--", "@s456:e2"])
+
+    def test_backend_identifiers_and_value_equality_stay_local(self):
+        first = json.dumps(self.snapshot())
+        second = json.dumps(self.snapshot())
+        self.assertNotIn("s123", first + second)
+        tokens = [json.loads(encoded)["result"]["structuredContent"]["data"]["tree"]["children"][0]["value"]
+                  for encoded in (first, second)]
+        self.assertNotEqual(tokens[0], tokens[1])
 
     def test_backend_errors_exceptions_and_malformed_responses_are_generic(self):
         for response in (RuntimeError(SECRET), {"ok": False, "command": "snapshot", "error": {"message": SECRET}},
@@ -154,7 +164,7 @@ class GatewayTests(unittest.TestCase):
         response = self.snapshot()
         self.assertEqual(response["error"]["code"], -32603)
         self.assertFalse(self.gateway._refs)
-        self.assertTrue(self.call("desktop_click", {"ref": "@s123:e1"})["result"]["isError"])
+        self.assertTrue(self.call("desktop_click", {"ref": "@s1:e1"})["result"]["isError"])
 
     def test_unknown_methods_malformed_requests_and_notifications_do_not_act(self):
         for raw in ([], "secret", {"jsonrpc": "2.0", "id": {}, "method": "tools/list"},

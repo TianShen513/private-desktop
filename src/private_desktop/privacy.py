@@ -1,13 +1,13 @@
 """Conservative projection of desktop observations for a remote model.
 
-Tokens are session-local pseudonyms, not encryption or anonymization. The vault
-has no recovery operation: an agent cannot ask it to restore a hidden value.
+Placeholders are fresh random strings, not encryption or anonymization. Nothing
+maps a placeholder back to its value, and two placeholders never indicate that
+their values are equal. References and snapshot ids are issued here, so the
+backend's own identifiers stay local.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import math
 import re
@@ -25,7 +25,6 @@ MAX_DEPTH = 32
 MAX_VALUES = 16000
 MAX_STRING_LENGTH = 16384
 MAX_NODES = 2048
-MAX_TOKENS = 8192
 REF_PATTERN = re.compile(r"@s[A-Za-z0-9]{1,63}:e[1-9][0-9]{0,7}\Z", re.ASCII)
 SNAPSHOT_PATTERN = re.compile(r"s[A-Za-z0-9]{1,63}\Z", re.ASCII)
 TOKEN_PATTERN = re.compile(r"<PRIVATE:[0-9a-f]{32}>\Z", re.ASCII)
@@ -105,29 +104,14 @@ def validate_json(value: Any, *, max_bytes: int = MAX_BACKEND_BYTES) -> None:
         raise PrivacyError("Observation exceeds safety limits")
 
 
-class TokenVault:
-    """Memory-only, bounded pseudonyms indexed by a session-keyed digest."""
+def placeholder() -> str:
+    """A fresh placeholder that is independent of the value it hides.
 
-    def __init__(self, max_tokens: int = MAX_TOKENS):
-        if type(max_tokens) is not int or not 1 <= max_tokens <= MAX_TOKENS:
-            raise ValueError("Invalid token limit")
-        self._key = secrets.token_bytes(32)
-        self._tokens: dict[bytes, str] = {}
-        self._max_tokens = max_tokens
-
-    def token(self, value: Any) -> str:
-        validate_json(value)
-        payload = json.dumps(
-            value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False,
-        ).encode("utf-8")
-        digest = hmac.new(self._key, payload, hashlib.sha256).digest()
-        if digest in self._tokens:
-            return self._tokens[digest]
-        if len(self._tokens) >= self._max_tokens:
-            raise PrivacyError("Session token limit reached")
-        token = "<PRIVATE:" + secrets.token_hex(16) + ">"
-        self._tokens[digest] = token
-        return token
+    A placeholder derived from the value would let a model type a guess into a
+    field and compare the result with a hidden value elsewhere, or with the same
+    element in an earlier snapshot. Fresh randomness removes that comparison.
+    """
+    return "<PRIVATE:" + secrets.token_hex(16) + ">"
 
 
 class SnapshotProjector:
@@ -143,14 +127,15 @@ class SnapshotProjector:
         ):
             raise ValueError("Invalid safe label allowlist")
         self.safe_labels = frozenset(labels)
-        self.vault = TokenVault()
+        self._snapshots = 0
 
     def _private(self, value: Any, *, label: bool = False) -> str:
         if label and type(value) is str and value in self.safe_labels:
             return value
-        return self.vault.token(value)
+        return placeholder()
 
-    def project(self, envelope: dict[str, Any], app: str) -> tuple[dict[str, Any], set[str]]:
+    def project(self, envelope: dict[str, Any], app: str) -> tuple[dict[str, Any], dict[str, str]]:
+        """Return the projection and a map from each issued ref to its backend ref."""
         validate_json(envelope)
         data = envelope.get("data")
         if type(data) is not dict or type(data.get("complete")) is not bool:
@@ -158,21 +143,26 @@ class SnapshotProjector:
         snapshot_id = data.get("snapshot_id")
         if type(snapshot_id) is not str or not SNAPSHOT_PATTERN.fullmatch(snapshot_id):
             raise PrivacyError("Invalid snapshot response")
-        refs: set[str] = set()
+        # Backend ids are validated but never forwarded: a counter and the order of
+        # appearance carry nothing the projected tree does not already show.
+        self._snapshots += 1
+        issued_id = "s" + str(self._snapshots)
+        issued: dict[str, str] = {}
         node_count = [0]
-        tree = self._node(data.get("tree"), snapshot_id, refs, node_count)
+        tree = self._node(data.get("tree"), snapshot_id, issued_id, issued, node_count)
         projected = {
             "app": self._private(app),
-            "snapshot_id": snapshot_id,
+            "snapshot_id": issued_id,
             "complete": data["complete"],
-            "ref_count": len(refs),
+            "ref_count": len(issued),
             "tree": tree,
         }
         if type(data.get("truncated")) is bool:
             projected["truncated"] = data["truncated"]
-        return projected, refs
+        return projected, {ref: backend for backend, ref in issued.items()}
 
-    def _node(self, raw: Any, snapshot_id: str, refs: set[str], count: list[int]) -> dict[str, Any]:
+    def _node(self, raw: Any, snapshot_id: str, issued_id: str, issued: dict[str, str],
+              count: list[int]) -> dict[str, Any]:
         if type(raw) is not dict or type(raw.get("role")) is not str:
             raise PrivacyError("Invalid snapshot response")
         count[0] += 1
@@ -184,10 +174,10 @@ class SnapshotProjector:
             ref = raw["ref_id"]
             if type(ref) is not str or not REF_PATTERN.fullmatch(ref):
                 raise PrivacyError("Invalid snapshot reference")
-            if not ref.startswith("@" + snapshot_id + ":") or ref in refs:
+            if not ref.startswith("@" + snapshot_id + ":") or ref in issued:
                 raise PrivacyError("Invalid snapshot reference")
-            refs.add(ref)
-            node["ref_id"] = ref
+            issued[ref] = "@" + issued_id + ":e" + str(len(issued) + 1)
+            node["ref_id"] = issued[ref]
         for field in ("name", "title", "description", "label", "hint", "value"):
             if field in raw and raw[field] is not None:
                 node[field] = self._private(raw[field], label=field != "value")
@@ -213,5 +203,7 @@ class SnapshotProjector:
         if "children" in raw:
             if type(raw["children"]) is not list:
                 raise PrivacyError("Invalid snapshot response")
-            node["children"] = [self._node(child, snapshot_id, refs, count) for child in raw["children"]]
+            node["children"] = [
+                self._node(child, snapshot_id, issued_id, issued, count) for child in raw["children"]
+            ]
         return node

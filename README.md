@@ -12,7 +12,7 @@ AI client ── sanitized MCP results / validated actions ── local gateway
                                       offline Linux container + agent-desktop
 ```
 
-The gateway replaces unapproved UI text with random, session-scoped placeholders. Raw values and token mappings remain local. Actions can target opaque element references without receiving the private text behind them.
+The gateway replaces unapproved UI text with fresh random placeholders on every snapshot, so a placeholder cannot be compared with another to test a guess. Raw values and the backend's own element references remain local. Actions can target opaque element references without receiving the private text behind them.
 
 ## Requirements
 
