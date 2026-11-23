@@ -3,7 +3,7 @@ import unittest
 
 from private_desktop.privacy import (
     MAX_NODES, MAX_STRING_LENGTH, TOKEN_PATTERN, PrivacyError, SnapshotProjector,
-    TokenVault, contains_private_placeholder, validate_json,
+    contains_private_placeholder, placeholder, validate_json,
 )
 
 
@@ -14,23 +14,29 @@ def snapshot(tree=None, snapshot_id="s123"):
     }}
 
 
-class TokenVaultTests(unittest.TestCase):
-    def test_tokens_are_random_stable_session_scoped_and_not_restorable(self):
-        first, second = TokenVault(), TokenVault()
-        token = first.token("person@example.com")
-        self.assertRegex(token, TOKEN_PATTERN)
-        self.assertEqual(first.token("person@example.com"), token)
-        self.assertNotEqual(second.token("person@example.com"), token)
-        self.assertNotEqual(first.token(1234), first.token("1234"))
-        self.assertNotIn("person@example.com", repr(first.__dict__))
-        self.assertFalse(hasattr(first, "restore"))
+class PlaceholderTests(unittest.TestCase):
+    def test_placeholders_are_fresh_and_keep_no_mapping(self):
+        tokens = {placeholder() for _ in range(64)}
+        self.assertEqual(len(tokens), 64)
+        for token in tokens:
+            self.assertRegex(token, TOKEN_PATTERN)
+        projector = SnapshotProjector([])
+        projector.project(snapshot({"role": "window", "name": "person@example.com"}), "app")
+        self.assertNotIn("person@example.com", repr(projector.__dict__))
 
-    def test_vault_is_bounded(self):
-        vault = TokenVault(max_tokens=1)
-        first = vault.token("first")
-        self.assertEqual(vault.token("first"), first)
-        with self.assertRaises(PrivacyError):
-            vault.token("second")
+    def test_equal_values_cannot_be_matched_within_or_across_snapshots(self):
+        # A typed guess must not be confirmable by comparing placeholders.
+        projector = SnapshotProjector([])
+        raw = snapshot({"role": "window", "children": [
+            {"role": "statictext", "name": "4321", "value": "4321"},
+            {"role": "textfield", "name": "4321", "value": "4321", "ref_id": "@s123:e1"},
+        ]})
+        first, _ = projector.project(raw, "app")
+        second, _ = projector.project(raw, "app")
+        tokens = [node[field] for result in (first, second)
+                  for node in result["tree"]["children"] for field in ("name", "value")]
+        tokens += [first["app"], second["app"]]
+        self.assertEqual(len(set(tokens)), len(tokens))
 
     def test_placeholder_detection(self):
         for value in ("<PRIVATE:abc>", "[PRIVATE_1]", "prefix <email_2>", "{redacted:1}"):
@@ -59,7 +65,7 @@ class ProjectionTests(unittest.TestCase):
                       "state secret", "private-window-id", "private title", "extra secret",
                       "Pinned private app"):
             self.assertNotIn(value, encoded)
-        self.assertEqual(refs, {"@s123:e1", "@s123:e2"})
+        self.assertEqual(refs, {"@s1:e1": "@s123:e1", "@s1:e2": "@s123:e2"})
         self.assertEqual(result["tree"]["children"][1]["name"], "Save")
         self.assertRegex(result["tree"]["children"][1]["value"], TOKEN_PATTERN)
         self.assertEqual(result["tree"]["children"][1]["states"], {"focused": True})
@@ -81,6 +87,26 @@ class ProjectionTests(unittest.TestCase):
         for field in ("name", "label", "value"):
             self.assertRegex(result["tree"][field], TOKEN_PATTERN)
         self.assertRegex(result["app"], TOKEN_PATTERN)
+
+    def test_backend_snapshot_ids_and_ref_numbers_are_not_forwarded(self):
+        projector = SnapshotProjector([])
+        raw = snapshot({"role": "window", "children": [
+            {"role": "button", "ref_id": "@sLEAKED0SECRET0BYTES:e90210"},
+            {"role": "button"},
+            {"role": "button", "ref_id": "@sLEAKED0SECRET0BYTES:e7"},
+        ]}, snapshot_id="sLEAKED0SECRET0BYTES")
+        result, refs = projector.project(raw, "app")
+        encoded = json.dumps(result)
+        for value in ("LEAKED", "90210", "e7"):
+            self.assertNotIn(value, encoded)
+        self.assertEqual(result["snapshot_id"], "s1")
+        self.assertEqual([child.get("ref_id") for child in result["tree"]["children"]],
+                         ["@s1:e1", None, "@s1:e2"])
+        self.assertEqual(refs, {"@s1:e1": "@sLEAKED0SECRET0BYTES:e90210",
+                                "@s1:e2": "@sLEAKED0SECRET0BYTES:e7"})
+        again, refs = projector.project(raw, "app")
+        self.assertEqual(again["snapshot_id"], "s2")
+        self.assertEqual(set(refs), {"@s2:e1", "@s2:e2"})
 
     def test_foreign_malformed_and_duplicate_refs_fail_closed(self):
         for ref in ("@s456:e1", "@e1", "@s123:e0", "@s123:e1\n", "secret@example.com"):
